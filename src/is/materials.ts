@@ -6,6 +6,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { load } from "cheerio";
+import * as z from "zod";
 import { IS_ORIGIN, type IsSession } from "./session.js";
 import { contextUrl, fetchStudentContext, text, type StudentContext } from "./student.js";
 import { parseIsDate, parseLocalIso } from "./time.js";
@@ -85,6 +86,9 @@ export function parseMaterialsOverview(html: string) {
 /** Parse one File Manager API response (`/auth/dok/fmgr_api?url=<folder>`): the folder, its subfolders and files. */
 export function parseFolderXml(xml: string) {
   const $ = load(xml, { xml: true });
+  // Errors such as a missing read right come back as <fmgr><chyba>…</chyba></fmgr>.
+  const error = $("fmgr > chyba").text().trim();
+  if (error) throw new Error(`IS MU File Manager: ${error}`);
   const root = $("fmgr > uzel");
   if (root.length !== 1) throw new Error("Unexpected File Manager API response.");
   const files = (folder: ReturnType<typeof $>) => folder.children("objekty").children("objekt").toArray().map((element) => {
@@ -152,13 +156,13 @@ export async function fetchCourseFiles(session: Pick<IsSession, "getPage">, fold
   return { files: [...unique.values()], complete: queue.length === 0 };
 }
 
-export async function fetchMaterialsOverview(session: IsSession, context: StudentContext) {
+export async function fetchMaterialsOverview(session: Pick<IsSession, "getPage">, context: StudentContext) {
   const page = await session.getPage(contextUrl(MATERIALS_PATH, context));
   return parseMaterialsOverview(page.html);
 }
 
 /** Fetch the materials overview, optionally for one course. */
-export async function fetchMaterials(session: IsSession, options: { courseCode?: string } = {}) {
+export async function fetchMaterials(session: Pick<IsSession, "getPage">, options: { courseCode?: string } = {}) {
   const { context } = await fetchStudentContext(session);
   const overview = await fetchMaterialsOverview(session, context);
   const wanted = options.courseCode?.trim().toUpperCase();
@@ -189,6 +193,76 @@ export async function fetchCourseMaterials(session: IsSession, courseCode: strin
     files,
     complete,
   };
+}
+
+/** A submission folder (odevzdávárna) inside a course, e.g. `/el/fi/podzim2026/PV021/ode/204344310/`. */
+const submissionFolder = /^\/el\/[a-z]+\/[a-z]+\d{4}\/[^/]+\/ode\/(?:[^/]+\/)+$/;
+
+// The web File Manager embeds its nodes as `window.fmgrUzly = {…};`, keyed by path. Only the fields we use.
+const fmgrNodes = z.record(z.string(), z.object({
+  nazev: z.string().optional(),
+  timestamp: z.string().optional(),
+  vlozil_plne_jmeno: z.string().optional(),
+  objekty: z.array(z.object({
+    jmeno: z.string(),
+    mime_type: z.string().nullish(),
+    velikost: z.string().nullish(),
+    md5: z.string().nullish(),
+  })).optional(),
+}));
+
+/**
+ * Parse the web File Manager page (`/auth/dok/rfmgr.pl?furl=<folder>`) of a submission folder.
+ * Students may only write there, so the File Manager API refuses to list it, but this page
+ * shows the folder with the student's own files.
+ */
+export function parseSubmissionFolder(html: string, folder: string) {
+  const json = /^window\.fmgrUzly\s*=\s*(\{.*\});\s*$/m.exec(html)?.[1];
+  const nodes = json ? fmgrNodes.parse(JSON.parse(json)) : {};
+  const root = nodes[folder];
+  if (!root) throw new Error(`IS MU did not show the submission folder ${folder}.`);
+  const files = Object.entries(nodes)
+    .filter(([path]) => path.startsWith(folder) && !path.slice(folder.length).includes("/") && path !== folder)
+    .map(([path, node]) => {
+      const file = node.objekty?.[0];
+      // `timestamp` is local Prague time as YYYYMMDDhhmmss.
+      const t = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})/.exec(node.timestamp ?? "");
+      return {
+        name: file?.jmeno ?? path.slice(folder.length),
+        path,
+        mimeType: file?.mime_type ?? null,
+        size: file?.velikost ? Number(file.velikost) : null,
+        md5: file?.md5 ?? null,
+        uploaded: t ? parseLocalIso(`${t[1]}-${t[2]}-${t[3]}T${t[4]}:${t[5]}`) : null,
+        uploadedBy: node.vlozil_plne_jmeno ?? null,
+        url: `${IS_ORIGIN}/auth${path}`,
+      };
+    });
+  return { title: root.nazev?.trim() || null, files };
+}
+
+/**
+ * List the student's own files in submission folders: one `folder`, or else every open folder
+ * (optionally of one course). `until` is the inclusive deadline while the folder is open.
+ */
+export async function fetchSubmittedFiles(session: Pick<IsSession, "getPage">, options: { courseCode?: string; folder?: string } = {}) {
+  const { folder } = options;
+  if (folder !== undefined && (!submissionFolder.test(folder) || folder.split("/").some((s) => s === "." || s === ".."))) {
+    throw new Error("Not a submission folder; expected a path like /el/fi/podzim2026/PV021/ode/123/.");
+  }
+  const { submissionFolders } = await fetchMaterials(session, folder ? {} : options);
+  const open = new Map(submissionFolders.map((s) => [s.folder, s]));
+  const paths = folder ? [folder] : submissionFolders.flatMap((s) => s.folder ?? []);
+  const folders = await Promise.all(paths.map(async (path) => {
+    const page = await session.getPage(`${IS_ORIGIN}/auth/dok/rfmgr.pl?furl=${encodeURIComponent(path)}`);
+    return {
+      courseCode: path.split("/")[4]!,
+      folder: path,
+      until: open.get(path)?.until ?? null,
+      ...parseSubmissionFolder(page.html, path),
+    };
+  }));
+  return { source: "is-mu" as const, folders };
 }
 
 /** Split a material file's path into safe segments. Online-test definitions (`odp/`) stay off limits. */

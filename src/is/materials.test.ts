@@ -3,7 +3,14 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { downloadMaterial, fetchCourseFiles, parseFolderXml, parseMaterialsOverview } from "./materials.js";
+import {
+  downloadMaterial,
+  fetchCourseFiles,
+  fetchSubmittedFiles,
+  parseFolderXml,
+  parseMaterialsOverview,
+  parseSubmissionFolder,
+} from "./materials.js";
 import type { IsSession } from "./session.js";
 
 // Synthetic markup follows the observed structure without storing student HTML.
@@ -63,6 +70,69 @@ test("walks course folders through the File Manager API, skipping online tests",
   ]);
   assert.equal(parseFolderXml(pages["/el/fi/podzim2026/XY001/"]!).subfolders[1]?.name, "Odpovědníky");
   await assert.rejects(fetchCourseFiles(session, "/auth/other/"), /study-materials folder/);
+});
+
+test("reports the File Manager API's error instead of a generic one", () => {
+  const denied = `<?xml version="1.0" encoding="utf-8"?><fmgr verze="0.1"><chyba>Uživatel učo 1 nemá právo tento uzel číst.</chyba></fmgr>`;
+  assert.throws(() => parseFolderXml(denied), /IS MU File Manager: Uživatel učo 1 nemá právo tento uzel číst\./);
+});
+
+// Synthetic `window.fmgrUzly` pages shaped like the web File Manager's.
+const vault = "/el/fi/podzim2026/XY001/ode/9/";
+const fmgrPage = (nodes: Record<string, unknown>) =>
+  `<html><script>\nwindow.fmgrUzly = ${JSON.stringify(nodes)};\nwindow.fmgrDoplneni = {};\n</script></html>`;
+const folderNode = { nazev: "Project", je_to_odevzdavarna: "1", w: 1 };
+const uploaded = {
+  timestamp: "20261206003835",
+  vlozil_plne_jmeno: "Student A",
+  objekty: [{ jmeno: "1-A-sub.zip", mime_type: "application/zip", velikost: "15451", md5: "abc" }],
+};
+
+test("lists the student's files in a submission folder, ignoring deeper nodes", () => {
+  const empty = parseSubmissionFolder(fmgrPage({ [vault]: folderNode }), vault);
+  assert.deepEqual(empty, { title: "Project", files: [] });
+  const { files } = parseSubmissionFolder(fmgrPage({
+    [`${vault}1-A-sub.zip`]: uploaded,
+    [vault]: folderNode,
+    [`${vault}sub/`]: { nazev: "Sub" },
+    [`${vault}sub/x.txt`]: uploaded,
+  }), vault);
+  assert.deepEqual(files, [{
+    name: "1-A-sub.zip",
+    path: `${vault}1-A-sub.zip`,
+    mimeType: "application/zip",
+    size: 15451,
+    md5: "abc",
+    uploaded: "2026-12-06T00:38+01:00",
+    uploadedBy: "Student A",
+    url: `https://is.muni.cz/auth${vault}1-A-sub.zip`,
+  }]);
+  assert.throws(() => parseSubmissionFolder("<html></html>", vault), /did not show the submission folder/);
+});
+
+test("lists open submission folders through the web File Manager and refuses other paths", async () => {
+  const requested: string[] = [];
+  const overview = `<main id="app_content"><H2>Vám otevřené odevzdávárny</H2>
+    <UL><LI>FI:XY001 Course one</LI><UL><LI>${link(vault, "<B>Project</B>")} <B>(do 6. 12. 2026 vč.)</B></LI></UL></UL></main>`;
+  const session = {
+    getPage: async (url: string | URL) => {
+      const target = new URL(url);
+      requested.push(target.pathname);
+      if (target.pathname === "/auth/dok/rfmgr.pl") {
+        return { url: target, html: fmgrPage({ [vault]: folderNode, [`${vault}1-A-sub.zip`]: uploaded }) };
+      }
+      if (target.pathname === "/auth/student/studijni_materialy") return { url: target, html: overview };
+      const field = (name: string) => `<input name="${name}" value="1">`;
+      return { url: target, html: `<div id="app_content"><form role="search">${["fakulta", "obdobi", "studium"].map(field).join("")}</form></div>` };
+    },
+  } satisfies Pick<IsSession, "getPage">;
+  const result = await fetchSubmittedFiles(session, { courseCode: "xy001" });
+  assert.deepEqual(result.folders.map((f) => [f.courseCode, f.title, f.until, f.files.length]), [["XY001", "Project", "2026-12-06", 1]]);
+  assert.ok(requested.includes("/auth/dok/rfmgr.pl"));
+
+  for (const folder of ["/el/fi/podzim2026/XY001/um/", "/el/fi/podzim2026/XY001/ode/", "/el/fi/podzim2026/XY001/ode/../../"]) {
+    await assert.rejects(fetchSubmittedFiles(session, { folder }), /Not a submission folder/, folder);
+  }
 });
 
 test("flags links and recorded lectures as not downloadable and removes repeated listings", async () => {

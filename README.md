@@ -23,6 +23,7 @@ It almost only reads. It never registers you for anything, signs you off, sends 
 - **`list_notebooks`**: the points and notes teachers record for you in each course's notebooks (poznámkové bloky), with the files you submitted for each entry.
 - **`list_materials`**: how many study materials you haven't read yet in each course, interactive syllabi, and open homework folders.
 - **`list_course_files`**: every file in one course's study materials, with its folder, type, size and upload time.
+- **`list_submitted_files`**: the files you uploaded to homework submission folders, to check what was handed in.
 - **`download_file`**: saves one of those files to disk so the assistant can read it. Recorded lectures and links can't be downloaded; they are listed with their URL instead.
 - **`list_online_tests`**: your online tests (odpovědníky) with when they open and close, their status, and your results.
 - **`list_emails`**: your IS mail folders and one page of emails from any of them, newest first. It shows the inbox unless you pick another folder.
