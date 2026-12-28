@@ -64,6 +64,14 @@ test("parses series terms, their registration state, and never exposes action li
   assert.ok(result.terms.every((t) => !/prihlasit|odhlasit/.test(t.url)));
 });
 
+test("a series with no future terms is empty, and an unknown page is still an error", () => {
+  const page = (body: string) => `<main id="app_content">${body}</main>`;
+  const url = `${base}?${ctx};predmet=9;serie=4`;
+  const past = page("Pro předmět XY001 Course není v budoucnosti vypsán již žádný termín, nebo máte předmět již úspěšně ukončen.");
+  assert.deepEqual(parseExamSeries(past, url).terms, []);
+  assert.throws(() => parseExamSeries(page("Something new"), url), /missing its title/);
+});
+
 test("the session refuses registration-changing URLs before any request", async () => {
   const session = createIsSession({ username: "x", password: "y" });
   await assert.rejects(session.getPage(`${base}?${ctx};zkt=1;odhlasit=1`), /changes data/);

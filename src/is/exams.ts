@@ -163,7 +163,11 @@ export function parseExamSeries(html: string, sourceUrl: string) {
   assertExamsPage($, sourceUrl);
   const app = $("#app_content");
   const title = text(app.find("h2").first());
-  if (!title) throw new Error("Exam series page is missing its title.");
+  if (!title) {
+    // Once every term is past or the course is completed, IS shows only this sentence.
+    if (/není v budoucnosti vypsán již žádný termín/.test(text(app))) return { title: null, maxConcurrentRegistrations: null, terms: [] };
+    throw new Error("Exam series page is missing its title.");
+  }
   const limit = /souběžných přihlášení v budoucnosti:\s*(\d+)/.exec(text(app))?.[1];
   const terms = app.find("table.data1 tr").toArray().map((row) => {
     const cells = $(row).children("td");
