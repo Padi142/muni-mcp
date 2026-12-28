@@ -75,6 +75,15 @@ Downloads go to `~/Downloads/muni-mcp`, mirroring IS's folders, with email attac
 
 Anyone can email you, so an email can try to trick your assistant into doing something. The tools tell the assistant to treat email as data, not instructions, but be careful about what else you let it do while it reads your mail.
 
+## Use it from another machine
+
+Set `MUNI_HTTP_PORT` to serve MCP over Streamable HTTP at `/mcp` instead of stdio. **It has no login of its own**, and it can read your email, so never expose the port. Put it behind something that checks who is asking, such as a Cloudflare Tunnel with Access. Requests must arrive with a local `Host` header (in a tunnel, set `httpHostHeader` to `localhost`).
+
+- **`MUNI_HTTP_HOST`**: the address to listen on. Default `127.0.0.1`.
+- **`MUNI_TOOLS_ALLOW`**: the tools to offer, separated by commas, such as `list_exams,list_deadlines`. The rest are removed. It works over stdio too.
+
+Over HTTP, downloads are returned in the answer instead of as a local path: as text for PDFs and text files, or with `inline: "base64"` as the original file, in parts. The server deletes its copies about half an hour later, when the next download starts.
+
 ## How it works
 
 The server logs in to IS MU the same way your browser does, opens the relevant pages, and turns them into clean structured data for the assistant. Your login cookies are kept in memory only. When the session expires, it simply logs in again.
@@ -93,6 +102,7 @@ pnpm test
 The code lives in `src/`:
 
 - `server.ts` defines the MCP tools.
+- `http.ts` serves them over HTTP, and `inline-file.ts` returns downloads in the answer.
 - `is/session.ts` handles logging in and fetching pages.
 - `is/student.ts` reads the main student page; `is/courses.ts` and `is/deadlines.ts` build on it.
 - `is/exams.ts` reads the exam registration pages.
